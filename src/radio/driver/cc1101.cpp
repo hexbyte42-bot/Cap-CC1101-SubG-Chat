@@ -473,9 +473,13 @@ void CC1101Radio::applyRadioLib868LowConfig()
     writeRegRaw(REG_PKTCTRL0, 0x05);
     writeRegRaw(REG_ADDR, 0x00);
     writeRegRaw(REG_CHANNR, 0x00);
-    writeRegRaw(REG_FSCTRL1, 0x0F);
+    // FIX-1 (实锤致聋): 0x0F => IF~381kHz, 信号落在 RX 数字信道滤波器通带外, RSSI 恒噪底(-111).
+    // 改 0x0C 与 ESP32 config_chat_regs 一致 (活体实测 RSSI -111 -> -17.5 dBm).
+    writeRegRaw(REG_FSCTRL1, 0x0C);
     writeRegRaw(REG_FSCTRL0, 0x00);
-    writeRegRaw(REG_MDMCFG4, 0xF6);
+    // FIX-2 (同步失败): BW 58kHz => FOC 牵引 ±14.5kHz < 两机晶振相对频偏 ~15.3kHz, 同步字判决失败.
+    // 放宽到 ~100kHz (FOC ±25kHz). 活体实测: BW58k RXBYTES=0, BW100k 立即 crc_ok=True.
+    writeRegRaw(REG_MDMCFG4, 0xC6);   // BW_E=3,BW_M=0 => ~101.6kHz; DRATE_E=6 保持 2.4kBaud
     writeRegRaw(REG_MDMCFG3, 0x83);
     writeRegRaw(REG_MDMCFG2, 0x02);
     writeRegRaw(REG_MDMCFG1, 0x02);
@@ -484,20 +488,21 @@ void CC1101Radio::applyRadioLib868LowConfig()
     writeRegRaw(REG_MCSM2, 0x07);
     writeRegRaw(REG_MCSM1, cc1101_driver::persistentReceiveMcsm1(0x30));
     writeRegRaw(REG_MCSM0, 0x14);
-    writeRegRaw(REG_FOCCFG, 0x76);
-    writeRegRaw(REG_BSCFG, 0x6C);
-    writeRegRaw(REG_AGCCTRL2, 0x03);
-    writeRegRaw(REG_AGCCTRL1, 0x40);
-    writeRegRaw(REG_AGCCTRL0, 0x91);
+    // FIX-3: 盲抄 RadioLib dump 的 RX 环/AGC 与对端 ESP32 不一致, 对齐 config_chat_regs().
+    writeRegRaw(REG_FOCCFG, 0x1D);
+    writeRegRaw(REG_BSCFG, 0x1C);
+    writeRegRaw(REG_AGCCTRL2, 0xC7);
+    writeRegRaw(REG_AGCCTRL1, 0x00);
+    writeRegRaw(REG_AGCCTRL0, 0xB0);
     writeRegRaw(REG_WOREVT1, 0x87);
     writeRegRaw(REG_WOREVT0, 0x6B);
     writeRegRaw(REG_WORCTRL, 0xF8);
     writeRegRaw(REG_FREND1, 0x56);
     writeRegRaw(REG_FREND0, 0x10);
-    writeRegRaw(REG_FSCAL3, 0xA9);
-    writeRegRaw(REG_FSCAL2, 0x0A);
-    writeRegRaw(REG_FSCAL1, 0x20);
-    writeRegRaw(REG_FSCAL0, 0x0D);
+    writeRegRaw(REG_FSCAL3, 0xE9);
+    writeRegRaw(REG_FSCAL2, 0x2A);
+    writeRegRaw(REG_FSCAL1, 0x00);
+    writeRegRaw(REG_FSCAL0, 0x1F);
     writeRegRaw(REG_RCCTRL1, 0x41);
     writeRegRaw(REG_RCCTRL0, 0x00);
     writeRegRaw(REG_FSTEST, 0x59);
