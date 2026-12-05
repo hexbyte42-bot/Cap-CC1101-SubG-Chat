@@ -89,9 +89,9 @@ public:
             config.freq_mhz       = settings.frequencyMhz();
             config.bit_rate_kbps  = 2.4F;
             config.freq_dev_khz   = 25.4F;
-            config.rx_bw_khz      = 102.0F;  // FIX: 58k->FOC±14.5k < 晶振相对差~15.3k 致同步失败; 102k->FOC±25k
+            config.rx_bw_khz      = 203.0F;  // FIX v3: 102k 仍间歇(0/10); 203k->FOC±50k 实测 6/10 crc_ok
             config.power_dbm      = static_cast<int8_t>(settings.powerDbm);
-            config.preamble_bits  = 16;
+            config.preamble_bits  = 32;  // FIX v3: 16->32bit 前导, 给 FOC/位同步更多收敛时间, 降低间歇丢同步
             spdlog::info(
                 "CC1101 backend: applying radio profile (2-FSK, frequency={:.3f} MHz, bitrate={:.3f} kbps, "
                 "bandwidth={:.1f} kHz, deviation={:.1f} kHz, power={} dBm, sync=0x12AD)",
