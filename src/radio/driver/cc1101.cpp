@@ -334,6 +334,7 @@ void CC1101Radio::begin(const RadioConfig& cfg, const std::atomic_bool* cancel)
     setRegBits(REG_MCSM0, FS_AUTOCAL_IDLE_TO_RXTX | PIN_CTRL_OFF, 5, 1);
     writeRegRaw(REG_IOCFG0, GDOX_HIGH_Z);
     writeRegRaw(REG_IOCFG2, GDOX_HIGH_Z);
+    applyBaseRxConfig();   // FIX: 覆盖复位默认的 FSCTRL1/FOCCFG/AGC/FSCAL/TEST (433 原先留默认->聋/坏解调)
     configurePacketMode();
     setBitRate(cfg_.bit_rate_kbps);
     setRxBandwidth(cfg_.rx_bw_khz);
@@ -452,6 +453,30 @@ void CC1101Radio::setSyncWord(uint8_t msb, uint8_t lsb)
     setRegBits(REG_MDMCFG2, SYNC_MODE_16_16, 2, 0);
     writeRegRaw(REG_SYNC1, msb);
     writeRegRaw(REG_SYNC0, lsb);
+}
+
+void CC1101Radio::applyBaseRxConfig()
+{
+    // FIX (intrinsic RX bug): 433 MHz 路径原先只算 BW/bitrate/dev, FSCTRL1/FOCCFG/BSCFG/AGC/FSCAL/TEST
+    // 全留芯片复位默认 (FSCTRL1=0x0F => IF~381k 超出信道滤波器 -> 聋; AGC/FOC 默认 -> 解调坏/LQI127).
+    // applyRadioLib868LowConfig 的 guard 只认 868, 对 433 是死代码. 这里对全频段写入与 ESP32
+    // config_chat_regs 等效的基础 RX/模拟配置 (实测: 改后 RSSI -111 -> -17.5, BW100k 下 crc_ok=True).
+    writeRegRaw(REG_FSCTRL1, 0x0C);
+    writeRegRaw(REG_FSCTRL0, 0x00);
+    writeRegRaw(REG_FOCCFG, 0x1D);
+    writeRegRaw(REG_BSCFG, 0x1C);
+    writeRegRaw(REG_AGCCTRL2, 0xC7);
+    writeRegRaw(REG_AGCCTRL1, 0x00);
+    writeRegRaw(REG_AGCCTRL0, 0xB0);
+    writeRegRaw(REG_FSCAL3, 0xE9);
+    writeRegRaw(REG_FSCAL2, 0x2A);
+    writeRegRaw(REG_FSCAL1, 0x00);
+    writeRegRaw(REG_FSCAL0, 0x1F);
+    writeRegRaw(REG_FREND1, 0x56);
+    writeRegRaw(REG_FREND0, 0x10);
+    writeRegRaw(REG_TEST2, 0x88);
+    writeRegRaw(REG_TEST1, 0x31);
+    writeRegRaw(REG_TEST0, 0x0B);
 }
 
 void CC1101Radio::applyRadioLib868LowConfig()
@@ -744,6 +769,7 @@ bool CC1101Radio::receiveFixed(RxPacket& packet, size_t len, int timeout_ms)
         standby();
         flushRx();
         configurePacketMode();
+        applyBaseRxConfig();   // FIX: 收包后重配保持基础 RX 配置
         applyRadioLib868LowConfig();
         selectAntenna();
         return true;

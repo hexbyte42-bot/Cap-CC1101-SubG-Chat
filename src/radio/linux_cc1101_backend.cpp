@@ -89,7 +89,7 @@ public:
             config.freq_mhz       = settings.frequencyMhz();
             config.bit_rate_kbps  = 2.4F;
             config.freq_dev_khz   = 25.4F;
-            config.rx_bw_khz      = 58.0F;
+            config.rx_bw_khz      = 102.0F;  // FIX: 58k->FOC±14.5k < 晶振相对差~15.3k 致同步失败; 102k->FOC±25k
             config.power_dbm      = static_cast<int8_t>(settings.powerDbm);
             config.preamble_bits  = 16;
             spdlog::info(

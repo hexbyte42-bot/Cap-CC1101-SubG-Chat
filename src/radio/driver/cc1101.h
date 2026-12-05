@@ -110,6 +110,7 @@ private:
     void setPreamble(uint8_t preamble_bits);
     void setSyncWord(uint8_t msb = 0x12, uint8_t lsb = 0xAD);
     void applyRadioLib868LowConfig();
+    void applyBaseRxConfig();   // FIX: 全频段基础 RX/模拟配置 (433 不再留复位默认值)
     void flushRx();
     void flushTx();
     void sleepForPacket(size_t payload_len, int min_ms, const std::atomic_bool* cancel) const;
