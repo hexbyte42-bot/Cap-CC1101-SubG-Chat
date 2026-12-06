@@ -481,7 +481,12 @@ void RadioWorker::acknowledge(uint32_t token, const CancellationToken& cancellat
     _backend->stopReceive();
     const auto acknowledgement = protocol::encodeAcknowledgement(token);
     spdlog::debug("CC1101 radio: transmitting acknowledgement token=0x{:06X}", token);
-    _backend->transmit(acknowledgement, cancellation);
+    // FIX: ACK 短帧在 Pi->ESP32 链路上边际(~40% 送达), 单次 ACK 常丢导致对端 outbox failed.
+    // 重发 3 次(间隔 120ms); 对端按 token 去重, 重复 ACK 安全.
+    for (int i = 0; i < 3; ++i) {
+        _backend->transmit(acknowledgement, cancellation);
+        if (i < 2) cancellableSleep(std::chrono::milliseconds(120), cancellation);
+    }
     _backend->startReceive(cancellation);
 }
 
