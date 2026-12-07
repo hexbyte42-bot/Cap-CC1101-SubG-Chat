@@ -383,6 +383,7 @@ static bool chat_fifo_read(uint8_t *buf, int *out_len, uint8_t status[2])
     if (gpio_get_level(PIN_GDO0) != 0) {
         /* 整包未收完: 不动 FIFO. 最长合法包 (61+3)B*8/2400 + 前导 ≈ 227ms;
          * 超过 350ms 仍不结束 = 长度字节损坏的半包, 会吞掉后续所有重试, 复位. */
+        s_last_rx_activity = now;  /* 看到射频活动, 刷新看门狗基准 */
         if (s_gdo_high_since == 0) s_gdo_high_since = now ? now : 1;
         else if (now - s_gdo_high_since > 350) {
             ESP_LOGW(TAG, "RX stuck: GDO0 high %lu ms (corrupt length?), clean reset",
@@ -530,12 +531,23 @@ static void chat_do_send(void)
         ESP_LOGI(TAG, "chat TX attempt %d/5 token=0x%06lX len=%d", attempt, (unsigned long)tok, fl);
         if (chat_tx_frame(frame, fl) != ESP_OK) continue;  /* 射频没发出去: 不等 ACK, 直接下一次 */
         int64_t deadline = esp_timer_get_time() + 1800 * 1000LL;
+        s_last_rx_activity = (uint32_t)(esp_timer_get_time() / 1000);  /* 本次 ACK 窗口活动基准 */
         while (!acked && esp_timer_get_time() < deadline) {
             uint8_t buf[CC1101_MAX_PAYLOAD], st[2];
             int len = 0;
             if (chat_fifo_read(buf, &len, st)) {
                 chat_process_frame(buf, len, rssi_convert(st[0]), st[1], true, tok, &acked);
             } else {
+                /* 快速 RX 恢复: 发完 TX 切回 RX 后可能短暂发懵, 而 ACK 窗口只 1800ms,
+                 * 30s 空闲看门狗来不及救 -> 整窗收不到 ACK, 5 次重试全失败.
+                 * 400ms 无任何接收活动就干净重进 RX, 抓住对端后续 ACK (对端 ACK 连发 3 次). */
+                uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+                if (now - s_last_rx_activity > 400) {
+                    xSemaphoreTake(s_lock, portMAX_DELAY);
+                    clean_rx_reset();
+                    xSemaphoreGive(s_lock);
+                    s_last_rx_activity = now;
+                }
                 vTaskDelay(pdMS_TO_TICKS(5));
             }
         }
