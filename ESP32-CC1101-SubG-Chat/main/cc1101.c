@@ -215,7 +215,7 @@ static void chat_fix_tail_regs(void)
     wr_reg(R_TEST2, 0x88);
     wr_reg(R_TEST1, 0x31);
     wr_reg(R_TEST0, 0x0B);
-    wr_reg(R_PKTCTRL1, 0x64);
+    wr_reg(R_PKTCTRL1, 0x6C);  /* PQT=3 + 状态字节 + CRC_AUTOFLUSH (坏包硬件自丢) */
     wr_reg(R_IOCFG2, 0x2E);
     wr_reg(R_FSCAL1, 0x00);
 }
@@ -262,7 +262,7 @@ static void config_chat_regs(void)
     wr_reg(R_ADDR, 0x00);
     wr_reg(R_PKTLEN, CC1101_MAX_PAYLOAD);
     wr_reg(R_IOCFG0, 0x06);   /* GDO0: 同步字锁定到整包结束 */
-    chat_fix_tail_regs();     /* 兜底: apply_freq/calibrate 可能改掉 TEST0 等 */
+    chat_fix_tail_regs();     /* 兜底: apply_freq/calibrate 可能改掉 TEST0 等; 含 PKTCTRL1=0x6C */
 }
 
 static void enter_rx(void)
@@ -304,12 +304,34 @@ static uint32_t s_token_counter = 0;
 static uint32_t s_chat_tx_frames = 0;   /* GDO0 完整走完一轮的发射帧数 */
 static int      s_chat_tx_last_err = 0; /* 0 正常, 1 未启动, 2 未完成, 3 TXFIFO 下溢 */
 static uint8_t  s_chat_tx_last_marc = 0;
+static uint32_t s_gdo_high_since = 0;   /* GDO0 持续高的起始 ms, 0=当前不高 */
+static uint32_t s_last_rx_activity = 0; /* 最近一次收到完整包的 ms */
+
+/* 干净复位 RX: 必须先经 IDLE 再 flush. TI 规定 SFRX 只能在 IDLE/溢出态发出;
+ * 在活跃接收中 flush (旧代码读完一包就 SFRX+SRX, 撞上对端连发 ACK 的下一帧)
+ * 可能锁死解调器且 MARCSTATE 仍显示 RX, 常规恢复路径永不触发 ——
+ * 实测 "burst 失聪、自己发一次才恢复" 的真因. */
+static void clean_rx_reset(void)
+{
+    strobe(ST_SIDLE);
+    strobe(ST_SFRX);
+    strobe(ST_SRX);
+    s_gdo_high_since = 0;
+}
 
 /* 聊天帧发送: 发完按 s_rx_on 回 RX. 返回错误并记日志 —— GDO0 超时
  * (射频根本没启动/没发完) 不能被静默吞掉, 否则空口没东西也无从定位. */
 static esp_err_t chat_tx_frame(const uint8_t *data, int len)
 {
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    /* 简单 LBT: 信道上有载波就退避, 减少与对端帧的半双工碰撞 (实测存在).
+     * RSSI 只在 RX 态有效; 噪声底约 -86, 有帧时跳到 -20 量级, 门限取 -75. */
+    if (s_rx_on) {
+        for (int i = 0; i < 6; i++) {
+            if (rssi_convert(rd_status(S_RSSI)) < -75) break;
+            vTaskDelay(pdMS_TO_TICKS(20 + (int)(esp_timer_get_time() % 30)));
+        }
+    }
     strobe(ST_SIDLE);
     strobe(ST_SFTX);
     wr_reg(R_FIFO, (uint8_t)len);
@@ -346,26 +368,45 @@ static esp_err_t chat_tx_frame(const uint8_t *data, int len)
     return ESP_OK;
 }
 
-/* 尝试从 RX FIFO 读出一整包 (含 2 字节状态); 无完整包返回 false. 内部自管 s_lock */
+/* 尝试从 RX FIFO 读出一整包 (含 2 字节状态); 无完整包返回 false. 内部自管 s_lock.
+ * 纪律: 正在收包 (GDO0 高) 时绝不动 FIFO; 读完不无条件 flush, 剩余字节留待下轮;
+ * 需要 flush 时一律经 IDLE (clean_rx_reset), 杜绝活跃接收中 SFRX 锁死. */
 static bool chat_fifo_read(uint8_t *buf, int *out_len, uint8_t status[2])
 {
     bool got = false;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if ((rd_status(S_MARCSTATE) & 0x1F) != MARC_RX) { enter_rx(); xSemaphoreGive(s_lock); return false; }
     uint8_t rxb = rd_status(S_RXBYTES);
-    if (rxb & 0x80) { strobe(ST_SFRX); strobe(ST_SRX); xSemaphoreGive(s_lock); return false; }
+    if (rxb & 0x80) { clean_rx_reset(); xSemaphoreGive(s_lock); return false; }  /* 溢出 */
     uint8_t n = rxb & 0x7F;
-    if (n > 0 && gpio_get_level(PIN_GDO0) == 0) {  /* GDO0 低 = 整包已收完 */
-        uint8_t len = rd_reg(R_FIFO);
-        if (len >= 1 && len <= CC1101_MAX_PAYLOAD && n >= (uint8_t)(1 + len + 2)) {
-            rd_burst(R_FIFO, buf, len);
-            rd_burst(R_FIFO, status, 2);
-            *out_len = len;
-            got = true;
+    if (gpio_get_level(PIN_GDO0) != 0) {
+        /* 整包未收完: 不动 FIFO. 最长合法包 (61+3)B*8/2400 + 前导 ≈ 227ms;
+         * 超过 350ms 仍不结束 = 长度字节损坏的半包, 会吞掉后续所有重试, 复位. */
+        if (s_gdo_high_since == 0) s_gdo_high_since = now ? now : 1;
+        else if (now - s_gdo_high_since > 350) {
+            ESP_LOGW(TAG, "RX stuck: GDO0 high %lu ms (corrupt length?), clean reset",
+                     (unsigned long)(now - s_gdo_high_since));
+            clean_rx_reset();
         }
-        strobe(ST_SFRX);
-        strobe(ST_SRX);
+        xSemaphoreGive(s_lock);
+        return false;
     }
+    s_gdo_high_since = 0;
+    if (n == 0) { xSemaphoreGive(s_lock); return false; }
+    uint8_t len = rd_reg(R_FIFO);
+    if (len < 1 || len > CC1101_MAX_PAYLOAD || n < (uint8_t)(1 + len + 2)) {
+        /* GDO0 已低但字节不够: 截断包/垃圾 (发送方中途 aborted), 安全清掉 */
+        clean_rx_reset();
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    rd_burst(R_FIFO, buf, len);
+    rd_burst(R_FIFO, status, 2);
+    *out_len = len;
+    got = true;
+    s_last_rx_activity = now;
+    /* 不 flush: 对端连发的下一帧 (如 3x ACK) 可能已在 FIFO/空中, 留给下轮读 */
     xSemaphoreGive(s_lock);
     return got;
 }
@@ -447,10 +488,15 @@ static void chat_process_frame(const uint8_t *data, int len, int rssi, uint8_t l
         } else {
             ESP_LOGI(TAG, "chat RX duplicate token=0x%06lX (still ACK)", (unsigned long)tok);
         }
-        /* 对端在发完后 240ms 才回 ACK 是为了让发送方切回 RX; 我方照做 */
+        /* 对端在发完后 240ms 才回 ACK 是为了让发送方切回 RX; 我方照做.
+         * ACK 连发 3 次 (间隔 120ms, 与 Zero 端 5f51cf4 对齐): 短帧在边际链路
+         * 上易丢, 实测单发 ACK 曾连丢 2 次导致对端重传 3 轮. */
         vTaskDelay(pdMS_TO_TICKS(240));
         uint8_t ack[5] = {0xC3, 0xA1, (uint8_t)(tok >> 16), (uint8_t)(tok >> 8), (uint8_t)tok};
-        chat_tx_frame(ack, 5);
+        for (int r = 0; r < 3; r++) {
+            chat_tx_frame(ack, 5);
+            if (r < 2) vTaskDelay(pdMS_TO_TICKS(120));
+        }
         return;
     }
     if (len >= 2 && data[0] == 0xC3 && (data[1] == 0xD1 || data[1] == 0xA1)) return;  /* 畸形 C3 帧丢弃 */
@@ -518,6 +564,16 @@ static void chat_engine_step(void)
     int len = 0;
     if (chat_fifo_read(buf, &len, st)) {
         chat_process_frame(buf, len, rssi_convert(st[0]), st[1], false, 0, NULL);
+        return;
+    }
+    /* 兜底: 30s 无任何接收活动时干净重进一次 RX, 防未知原因的静默锁死.
+     * 撞上正在入站的帧概率极低, 且对端有 5 次重试兜底. */
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    if (now - s_last_rx_activity > 30000) {
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        enter_rx();
+        xSemaphoreGive(s_lock);
+        s_last_rx_activity = now;
     }
 }
 

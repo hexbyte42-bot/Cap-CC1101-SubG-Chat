@@ -119,6 +119,23 @@ curl -X POST http://subg-chat.local/api/reboot
   （最近 64 个）；发送方等 ACK 1800 ms、最多 5 次、次间退避 80–200 ms。无魔数的
   老式裸帧也收下（标记 legacy，不回 ACK）。
 
+## v1.1.0 接收可靠性修复（实测排障记录）
+
+现象：pi→ESP32 突发失聪——连续几条消息 5 次重试全丢，ESP32 自己发一次后
+又立刻恢复；RSSI -18 dBm 强信号下仍发生。根因：旧代码每读完一包就
+`SFRX+SRX` 清 FIFO，而对端（Zero v1.0.3）ACK 连发 3 次（120 ms 间隔），
+flush 经常撞上正在空中接收的下一帧。**TI 规定 SFRX 只能在 IDLE/溢出态发出**，
+活跃接收中 flush 可能锁死解调器且 MARCSTATE 仍显示 RX，常规恢复路径永不触发。
+
+修复：
+- 读完包不再无条件 flush，剩余字节留待下轮；需要 flush 一律经
+  `SIDLE→SFRX→SRX`（clean_rx_reset）
+- GDO0 持续高 >350 ms（最长合法包 ≈227 ms）判为长度字节损坏的半包，干净复位
+- ACK 连发 3 次（120 ms 间隔，与 Zero 端 5f51cf4 对齐）
+- PKTCTRL1=0x6C 开 CRC_AUTOFLUSH，坏包硬件自丢
+- 发射前简单 LBT（RSSI > -75 dBm 退避），减少半双工碰撞
+- 30 s 无接收活动时干净重进一次 RX 兜底
+
 ## 文件
 
 ```
