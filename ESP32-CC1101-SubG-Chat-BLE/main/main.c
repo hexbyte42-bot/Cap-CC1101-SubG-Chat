@@ -42,6 +42,7 @@ void ble_store_config_init(void);
 
 static const char *TAG = "subgchat_ble";
 #define DEV_NAME "SubG-Chat-BLE"
+#define FW_VERSION "ble-1.0.1"
 
 /* ---- UUID (小端字节序) ---- */
 static const ble_uuid128_t svc_uuid =
@@ -304,8 +305,16 @@ static void bridge_task(void *arg)
     int last_out_state = -1;
     uint32_t last_out_token = 0;
     int64_t last_status_ms = 0;
+    int64_t last_alive_ms = 0;
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(200));
+        int64_t now_ms = esp_timer_get_time() / 1000;
+        /* 心跳: 无论是否连接都每 5s 打一行, 便于确认固件存活/广播状态 */
+        if (now_ms - last_alive_ms > 5000) {
+            ESP_LOGI(TAG, "alive fw=%s conn=%u sub=%d present=%d",
+                     FW_VERSION, s_conn_handle, s_subscribed, cc1101_present());
+            last_alive_ms = now_ms;
+        }
         if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE || !s_subscribed) continue;
 
         uint32_t rc = cc1101_chat_rx_count();
@@ -336,6 +345,7 @@ static void bridge_task(void *arg)
 
 void app_main(void)
 {
+    ESP_LOGI(TAG, "==== app_main enter, fw=%s ====", FW_VERSION);
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -345,7 +355,9 @@ void app_main(void)
 
     cc1101_init();   /* 检测不到模块不影响 BLE */
 
-    ESP_ERROR_CHECK(nimble_port_init());
+    err = nimble_port_init();
+    ESP_LOGI(TAG, "nimble_port_init -> %s", esp_err_to_name(err));
+    ESP_ERROR_CHECK(err);
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.reset_cb = on_reset;
     ble_hs_cfg.gatts_register_cb = NULL;
