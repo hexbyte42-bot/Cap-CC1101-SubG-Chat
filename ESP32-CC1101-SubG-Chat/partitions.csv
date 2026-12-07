@@ -1,0 +1,7 @@
+# 显式固定分区布局 (与 IDF 单 app 默认表完全一致), 保证 NVS 位置永不漂移:
+# 重新编译/烧录 app 不触碰 0x9000 的 NVS, WiFi 凭据与射频设置/名字跨刷机保留.
+# 注意: 改动本表 (尤其 nvs 行) 会使已存配置失效!
+# Name,   Type, SubType, Offset,  Size, Flags
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 1M,

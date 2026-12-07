@@ -136,11 +136,26 @@ flush 经常撞上正在空中接收的下一帧。**TI 规定 SFRX 只能在 ID
 - 发射前简单 LBT（RSSI > -75 dBm 退避），减少半双工碰撞
 - 30 s 无接收活动时干净重进一次 RX 兜底
 
+## 重新刷固件保留 WiFi 配置
+
+WiFi 凭据（NVS 命名空间 `subgchat`）与射频设置/名字（`cc1101`）存在独立的
+NVS 分区（`partitions.csv` 固定在 0x9000，与 app 分区不重叠）：
+
+- ✅ `idf.py flash`、esptool 只刷 bootloader/分区表/app 三个 bin → **配置保留**
+- ❌ `idf.py erase-flash` / `esptool erase_flash` → 全擦，需重新配网
+- ❌ 从 0x0 刷整片 merged bin（覆盖全 Flash）→ NVS 被覆盖
+- ❌ 改动 partitions.csv 的 nvs 行（偏移/大小）→ 已存配置失效
+
+分区表已用 `partitions.csv` 显式固定（布局与 IDF 单 app 默认表完全一致），
+防止将来改配置时无意挪动 NVS。若之前用 QIO 头刷过导致启动循环，用
+`--flash-mode dio` 重刷三个 bin 即可，不需要 erase-flash，配置不丢。
+
 ## 文件
 
 ```
 CMakeLists.txt            IDF 工程
-sdkconfig.defaults        DIO/4MB/单 app 等锁定项
+sdkconfig.defaults        DIO/4MB/自定义分区表等锁定项
+partitions.csv            固定分区布局 (NVS 0x9000 不随刷机变)
 components/dns_server/    配网 captive portal 用 DNS (vendored)
 main/main.c               配网 + Web 聊天页 + REST API
 main/cc1101.c/.h          CC1101 SPI 驱动 + 聊天引擎 (仅聊天模式)
