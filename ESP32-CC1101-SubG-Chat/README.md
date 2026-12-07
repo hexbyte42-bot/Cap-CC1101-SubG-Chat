@@ -1,0 +1,121 @@
+# ESP32-CC1101-SubG-Chat
+
+ESP32-C3（合宙 CORE）+ CC1101 433MHz 模块的**纯聊天固件**：只做一件事——与
+CardputerZero 上的 [Cap-CC1101-SubG-Chat](https://github.com/CardputerZero/Cap-CC1101-SubG-Chat)
+应用通过 Sub-GHz 无线电双向发消息，浏览器网页控制。
+
+由 `../sg90/idf` 剥离重写：去掉了 SG90 舵机、CC1101 数据包模式（裸 FIFO 收发）
+和 433 遥控学码/重放模式，只保留聊天引擎与配网/Web/REST 框架。
+
+## 功能
+
+- 网页聊天：发消息、收件箱（最近 16 条）、发件状态（queued → sending → acked/failed）
+- 与 Zero 端应用协议逐项对齐（见下文「协议」），自动 ACK、按 token 去重、超时重试
+- 频率预设 315.000 / 433.920 / 868.000 / 915.000 MHz，功率 -30…10 dBm（存 NVS）
+- 本机名字 1–10 可打印 ASCII（存 NVS，默认 `ESP32C3`），对方屏幕会显示
+- 热点配网（captive portal）、mDNS `http://subg-chat.local`、REST JSON API（带 CORS）
+- 消息只存内存，重启即失（与 Zero 端应用一致，仅当前会话）
+
+## 接线（CC1101 → ESP32-C3）
+
+| CC1101 | 接到 | 说明 |
+|---|---|---|
+| VCC | **3.3V** | 只能 3.3V，接 5V 会烧芯片 |
+| GND | GND | 与板子共地 |
+| SCK | **GPIO5** | |
+| MOSI（SI） | **GPIO6** | |
+| MISO（SO） | **GPIO7** | |
+| CSN | **GPIO10** | |
+| GDO0 | **GPIO3** | 收发完成信号，**必接** |
+| GDO2 | 不接 | 本固件不用 |
+
+这组脚避开了 USB 18/19、串口 20/21、BOOT 9、启动绑带脚 2/8 和 LED/Flash 12/13。
+SPI 时钟 4MHz，杜邦线别太长。开机日志打印
+`CC1101 found: partnum=0x00 version=0x14 ...`；打印 `not detected` 就是没认到模块
+（查接线/供电），WiFi 与配网不受影响。
+
+## 构建与烧录（ESP-IDF）
+
+需要 ESP-IDF v5.x/v6.x（原 sg90 工程用 v6.0.1 实编译）。依赖只有两个托管组件
+（espressif/mdns、espressif/cjson，首次构建自动拉取）和已 vendored 的
+`components/dns_server`。
+
+```bash
+cd ESP32-CC1101-SubG-Chat
+. $IDF_PATH/export.sh
+idf.py set-target esp32c3
+idf.py -p <PORT> flash monitor
+```
+
+`sdkconfig.defaults` 已锁死 **DIO + 4MB + 单 app 分区表**（合宙 CORE 的外置
+Flash 是 2 线 DIO 模式，QIO 会起不来）。串口日志 115200。
+
+## 配网与使用
+
+- **首次开机**（或连不上已存 WiFi 超过 15 秒）：板子开热点 **`SubG-Chat-Setup`**
+  （无密码）。手机连上自动弹配网页；没弹就打开 `http://192.168.4.1`，填家里
+  WiFi 的 SSID/密码 → 保存并重启。
+- 连上后浏览器打开 **`http://subg-chat.local`**（或串口日志里的 IP）即聊天页：
+  消息输入框 + 发送、收件箱、发件状态、频率/功率/名字设置。
+- **改网络**：页面底部「WiFi 设置」，或运行中**长按 BOOT 键 3 秒**清凭据重启进
+  配网（开机之后再长按；上电瞬间按住会进下载模式）。
+- **与 Zero 互通**：Zero 端应用里频率选 **433.92 MHz** 预设（本模块匹配网络按
+  433 调校，跨频段距离会塌到数米），功率任选（应用预设档位本固件都支持）。
+  两边都保存设置后即可互发。
+
+## REST API（给脚本/AI 用）
+
+基础地址 `http://subg-chat.local`（或设备 IP）。全部返回 JSON，带 CORS，GET 就能
+控制。默认无鉴权（局域网图省事）；要加口令改 `main.c` 顶部 `API_TOKEN`，之后
+API 需带 `?key=口令` 或 `X-API-Key: 口令` 头。不要把设备直接暴露到公网。
+
+```bash
+curl http://subg-chat.local/api/status                  # WiFi/IP + CC1101/聊天概要
+curl http://subg-chat.local/api/config                  # 当前射频配置与名字
+curl "http://subg-chat.local/api/config?freq_mhz=433.92&power_dbm=10&name=Zero1"
+curl -X POST http://subg-chat.local/api/config -H 'Content-Type: application/json' \
+     -d '{"freq_mhz":433.92,"power_dbm":10,"name":"Zero1"}'
+curl "http://subg-chat.local/api/chat/send?text=hello"  # 发一条消息 (异步排队)
+curl -X POST http://subg-chat.local/api/chat/send -H 'Content-Type: application/json' \
+     -d '{"text":"hello"}'
+curl http://subg-chat.local/api/chat                    # 收件箱 + 发件状态
+curl "http://subg-chat.local/api/chat?clear=1"          # 取后清空收件箱
+curl http://subg-chat.local/api/regs                    # 寄存器转储 (调试)
+curl -X POST http://subg-chat.local/api/wifi -H 'Content-Type: application/json' \
+     -d '{"ssid":"你的WiFi","pass":"密码"}'              # 换网并重启
+curl -X POST http://subg-chat.local/api/reboot
+```
+
+- `/api/config`：`freq_mhz`（300–348 / 387–464 / 779–928，实际建议 387–464）、
+  `power_dbm`（-30…12，按频段 PA 表取档）、`name`（1–10 可打印 ASCII）、
+  `rx`（1=监听 / 0=停）。频率/功率/名字存 NVS，重启保留。
+- `/api/chat/send`：`text` 须可打印 ASCII，且正文+名块 ≤56 字节。异步排队，立即
+  返回 token；上一条还在发时返回错误。
+- `/api/chat`：`outbox.state` = queued / sending / **acked**（对方已确认）/
+  **failed**（5 次无 ACK），`messages` 为最近 16 条
+  （from/text/rssi_dbm/lqi/token/age_ms/legacy），另含 `tx_frames`/`last_tx_err`/
+  `last_tx_marc` 发射统计便于排障。
+
+## 协议（与 Zero 端源码逐项对齐）
+
+- **射频**：2-FSK、2.4 kbps、频偏 25.4 kHz、同步字 `0x12AD` 16/16、变长包 + CRC +
+  附加状态字节（RSSI/LQI）、无地址过滤；433 频段 PA 表与 Zero 端一致。
+  RX 带宽放宽到 ~203 kHz（Zero 端同为 203k）覆盖两机晶振相对频偏；前导 4 字节
+  给对端 FOC/位同步留收敛时间。关键修正（MCSM1=0x3C 收完保持 RX、聊天尾部寄存器
+  兜底重写等）自 sg90 实测版原样保留，注释里有说明。
+- **帧格式**：数据帧 `C3 D1 + token(3B 大端) + 载荷(≤56B)`，载荷可带发送者名块
+  `[0x80|名长][名字][正文]`；应答帧 `C3 A1 + token(3B)`。
+- **可靠性**：接收方对每个数据帧（含重复帧）在 240 ms 后回 ACK，按 token 去重
+  （最近 64 个）；发送方等 ACK 1800 ms、最多 5 次、次间退避 80–200 ms。无魔数的
+  老式裸帧也收下（标记 legacy，不回 ACK）。
+
+## 文件
+
+```
+CMakeLists.txt            IDF 工程
+sdkconfig.defaults        DIO/4MB/单 app 等锁定项
+components/dns_server/    配网 captive portal 用 DNS (vendored)
+main/main.c               配网 + Web 聊天页 + REST API
+main/cc1101.c/.h          CC1101 SPI 驱动 + 聊天引擎 (仅聊天模式)
+main/idf_component.yml    mdns / cjson 托管组件
+```
