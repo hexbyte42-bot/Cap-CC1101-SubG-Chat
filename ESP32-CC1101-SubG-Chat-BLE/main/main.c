@@ -36,6 +36,10 @@
 
 #include "cc1101.h"
 
+/* IDF v6 的 ble_store_config.h 只声明 read/write/delete, init 未导出声明
+ * (实现在库内); 按 IDF 官方示例 ble_ancs 的做法在此本地声明. */
+void ble_store_config_init(void);
+
 static const char *TAG = "subgchat_ble";
 #define DEV_NAME "SubG-Chat-BLE"
 
