@@ -11,3 +11,6 @@ CONFIG_LWIP_DHCP_SERVER=y
 # 日志经 UART0 (经典款 CH343 / 简约款外接 TTL 时可见)
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
+
+# 目标芯片 (缺这行时 idf.py 在全新目录默认 esp32, 刷 C3 会报 Invalid chip id)
+CONFIG_IDF_TARGET="esp32c3"
