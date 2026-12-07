@@ -50,6 +50,16 @@ idf.py -p <PORT> flash monitor
 `sdkconfig.defaults` 已锁死 **DIO + 4MB + 单 app 分区表**（合宙 CORE 的外置
 Flash 是 2 线 DIO 模式，QIO 会起不来）。串口日志 115200。
 
+> **排障：开机循环打印 `Invalid chip id. Expected 5 read 0. Bootloader for wrong chip?`
+> 并反复 `TG0WDT_SYS_RST` 复位** —— 不是刷错芯片（Expected 5 就是 C3），是镜像头
+> 为 QIO：ROM 用 DIO 把 bootloader 读进来能跑，bootloader 按头切到 QIO 后 Flash
+> 读取全挂，芯片 ID 读成 0。注意 `sdkconfig.defaults` 只在**新生成** sdkconfig 时
+> 生效，旧 sdkconfig 里的 QIO 不会被覆盖；烧录工具（esptool `--flash-mode` 或
+> GUI 下载工具的 SPI MODE）也会改写镜像头。修复：`grep FLASHMODE sdkconfig`
+> 确认是 `"dio"`，不是就删掉 sdkconfig 后 `idf.py set-target esp32c3` 重新构建；
+> 或不重编，直接用 esptool 带 `--flash-mode dio` 重刷同一份 bin（写入时会改头）。
+> C3 的 bootloader 偏移是 **0x0**，不是经典 ESP32 的 0x1000。
+
 ## 配网与使用
 
 - **首次开机**（或连不上已存 WiFi 超过 15 秒）：板子开热点 **`SubG-Chat-Setup`**
