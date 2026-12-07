@@ -457,11 +457,17 @@ static void chat_token_remember(uint32_t tok)
 static void chat_process_frame(const uint8_t *data, int len, int rssi, uint8_t lqi_byte,
                                bool in_send, uint32_t expect_token, bool *got_ack)
 {
-    if (!(lqi_byte & 0x80)) return;  /* CRC 错, 对端同样丢弃 */
+    if (!(lqi_byte & 0x80)) {  /* CRC 错, 对端同样丢弃 */
+        if (in_send) ESP_LOGW(TAG, "ACK wait: frame discarded bad CRC (len=%d rssi=%d)", len, rssi);
+        return;
+    }
     int lqi = lqi_byte & 0x7F;
     if (len >= 2 && data[0] == 0xC3 && data[1] == 0xA1) {  /* ACK 帧 */
         if (len == 5 && in_send) {
             uint32_t tok = ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 8) | data[4];
+            ESP_LOGI(TAG, "ACK wait: got ACK token=0x%06lX expect=0x%06lX %s",
+                     (unsigned long)tok, (unsigned long)expect_token,
+                     tok == expect_token ? "MATCH" : "stale");
             if (tok == expect_token && got_ack) *got_ack = true;
         }
         return;
@@ -538,14 +544,19 @@ static void chat_do_send(void)
             if (chat_fifo_read(buf, &len, st)) {
                 chat_process_frame(buf, len, rssi_convert(st[0]), st[1], true, tok, &acked);
             } else {
-                /* 快速 RX 恢复: 发完 TX 切回 RX 后可能短暂发懵, 而 ACK 窗口只 1800ms,
-                 * 30s 空闲看门狗来不及救 -> 整窗收不到 ACK, 5 次重试全失败.
-                 * 400ms 无任何接收活动就干净重进 RX, 抓住对端后续 ACK (对端 ACK 连发 3 次). */
+                /* 快速 RX 恢复: 发完 TX 切回 RX 后可能短暂发懵, ACK 窗口只 1800ms,
+                 * 30s 空闲看门狗来不及救. 300ms 无接收活动就完整重进 RX (enter_rx
+                 * 会重写尾部寄存器, 比纯 SIDLE/SFRX/SRX 更彻底), 抓住对端后续 ACK.
+                 * 对端 ACK 约在 +240/+400/+560ms, 300ms 复位避开第 2 个 ACK 在途时刻. */
                 uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-                if (now - s_last_rx_activity > 400) {
+                if (now - s_last_rx_activity > 300) {
                     xSemaphoreTake(s_lock, portMAX_DELAY);
-                    clean_rx_reset();
+                    uint8_t marc = rd_status(S_MARCSTATE) & 0x1F;
+                    uint8_t rxb = rd_status(S_RXBYTES);
+                    enter_rx();
                     xSemaphoreGive(s_lock);
+                    ESP_LOGW(TAG, "ACK wait: silent %lu ms, re-enter RX (marc=0x%02X rxb=%u)",
+                             (unsigned long)(now - s_last_rx_activity), marc, rxb);
                     s_last_rx_activity = now;
                 }
                 vTaskDelay(pdMS_TO_TICKS(5));
