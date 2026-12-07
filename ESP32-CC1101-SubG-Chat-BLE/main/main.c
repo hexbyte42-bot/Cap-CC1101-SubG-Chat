@@ -55,6 +55,7 @@ static const ble_uuid128_t rx_uuid =
 static uint16_t s_rx_val_handle;
 static volatile uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static volatile bool s_subscribed = false;
+static uint8_t s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
 
 /* ================= JSON 事件 ================= */
 static void notify_json(const char *json)
@@ -261,29 +262,41 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
 static void start_advertise(void)
 {
+    /* 广播包上限 31 字节: flags(3)+UUID128(18)=21 放广播包;
+     * 名字(15) 放扫描响应. 之前名字+UUID+flags=36 超限导致 adv_set_fields
+     * 返回 EINVAL, 广播根本没启动 -> 手机搜不到设备. */
     struct ble_hs_adv_fields fields = {0};
     fields.flags = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-    fields.name = (uint8_t *)DEV_NAME;
-    fields.name_len = strlen(DEV_NAME);
-    fields.name_is_complete = 1;
     fields.uuids128 = &svc_uuid;
     fields.num_uuids128 = 1;
     fields.uuids128_is_complete = 1;
     int rc = ble_gap_adv_set_fields(&fields);
     if (rc != 0) { ESP_LOGE(TAG, "adv_set_fields rc=%d", rc); return; }
 
+    struct ble_hs_adv_fields rsp = {0};
+    rsp.name = (uint8_t *)DEV_NAME;
+    rsp.name_len = strlen(DEV_NAME);
+    rsp.name_is_complete = 1;
+    rc = ble_gap_adv_rsp_set_fields(&rsp);
+    if (rc != 0) ESP_LOGW(TAG, "adv_rsp_set_fields rc=%d", rc);
+
     struct ble_gap_adv_params params = {0};
     params.conn_mode = BLE_GAP_CONN_MODE_UND;
     params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-    rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
+    rc = ble_gap_adv_start(s_own_addr_type, NULL, BLE_HS_FOREVER, &params, gap_event, NULL);
     if (rc != 0 && rc != BLE_HS_EALREADY) ESP_LOGE(TAG, "adv_start rc=%d", rc);
-    else ESP_LOGI(TAG, "advertising as '%s'", DEV_NAME);
+    else ESP_LOGI(TAG, "advertising as '%s' (addr_type=%u)", DEV_NAME, s_own_addr_type);
 }
 
 static void on_sync(void)
 {
     ble_att_set_preferred_mtu(247);
-    /* 用公共/随机静态地址均可; C3 有公共地址 */
+    /* 自动选地址类型: C3 可能无公共地址, 硬编码 PUBLIC 会 adv_start 失败 */
+    int rc = ble_hs_id_infer_auto(0, &s_own_addr_type);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "ble_hs_id_infer_auto rc=%d, fallback PUBLIC", rc);
+        s_own_addr_type = BLE_OWN_ADDR_PUBLIC;
+    }
     start_advertise();
 }
 
