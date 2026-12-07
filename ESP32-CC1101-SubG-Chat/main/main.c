@@ -31,7 +31,7 @@
 #include "cc1101.h"
 
 static const char *TAG = "subgchat";
-#define FW_VERSION "1.1.2"
+#define FW_VERSION "1.1.3"
 
 /* ---------------- 可改配置 ---------------- */
 #define BOOT_GPIO       9

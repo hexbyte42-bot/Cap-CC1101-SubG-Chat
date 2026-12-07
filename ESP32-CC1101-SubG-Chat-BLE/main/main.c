@@ -42,7 +42,7 @@ void ble_store_config_init(void);
 
 static const char *TAG = "subgchat_ble";
 #define DEV_NAME "SubG-Chat-BLE"
-#define FW_VERSION "ble-1.0.3"
+#define FW_VERSION "ble-1.0.4"
 
 /* ---- UUID (小端字节序) ---- */
 static const ble_uuid128_t svc_uuid =

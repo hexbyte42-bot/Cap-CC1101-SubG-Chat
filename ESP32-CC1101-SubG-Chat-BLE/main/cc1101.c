@@ -306,6 +306,7 @@ static int      s_chat_tx_last_err = 0; /* 0 正常, 1 未启动, 2 未完成, 3
 static uint8_t  s_chat_tx_last_marc = 0;
 static uint32_t s_gdo_high_since = 0;   /* GDO0 持续高的起始 ms, 0=当前不高 */
 static uint32_t s_last_rx_activity = 0; /* 最近一次收到完整包的 ms */
+static uint32_t s_nonrx_since = 0;      /* MARC 连续非 RX 的起始 ms, 0=当前是 RX */
 
 /* 干净复位 RX: 必须先经 IDLE 再 flush. TI 规定 SFRX 只能在 IDLE/溢出态发出;
  * 在活跃接收中 flush (旧代码读完一包就 SFRX+SRX, 撞上对端连发 ACK 的下一帧)
@@ -345,7 +346,13 @@ static esp_err_t chat_tx_frame(const uint8_t *data, int len)
     bool finished = gpio_get_level(PIN_GDO0) == 0;
     uint8_t marc = rd_status(S_MARCSTATE) & 0x1F;
     strobe(ST_SFTX);
-    if (s_rx_on) enter_rx();
+    if (s_rx_on) {
+        enter_rx();
+        /* 等芯片真正进 RX (校准完成) 再返回, 避免后续轮询在校准态反复复位 */
+        int64_t tr = esp_timer_get_time();
+        while ((rd_status(S_MARCSTATE) & 0x1F) != MARC_RX &&
+               (esp_timer_get_time() - tr) / 1000 < 50) vTaskDelay(1);
+    }
     xSemaphoreGive(s_lock);
     s_chat_tx_last_marc = marc;
     if (!started) {
@@ -376,7 +383,23 @@ static bool chat_fifo_read(uint8_t *buf, int *out_len, uint8_t status[2])
     bool got = false;
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if ((rd_status(S_MARCSTATE) & 0x1F) != MARC_RX) { enter_rx(); xSemaphoreGive(s_lock); return false; }
+    uint8_t marc = rd_status(S_MARCSTATE) & 0x1F;
+    if (marc != MARC_RX) {
+        /* 溢出/下溢: 立即复位. 其余非 RX (校准 0x03-0x0C 等过渡态) 先等它完成,
+         * 不能一见非 RX 就 enter_rx —— 那会每 5ms 打断校准, 芯片永远卡在
+         * STARTCAL(0x08) 进不了 RX (实测 ACK 全丢的真因). 只有连续 >50ms
+         * 非 RX 才判为卡死并复位. */
+        if (marc == 0x11 || marc == 0x16) {
+            enter_rx();
+            s_nonrx_since = 0;
+        } else {
+            if (s_nonrx_since == 0) s_nonrx_since = now ? now : 1;
+            else if (now - s_nonrx_since > 50) { enter_rx(); s_nonrx_since = 0; }
+        }
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    s_nonrx_since = 0;
     uint8_t rxb = rd_status(S_RXBYTES);
     if (rxb & 0x80) { clean_rx_reset(); xSemaphoreGive(s_lock); return false; }  /* 溢出 */
     uint8_t n = rxb & 0x7F;
@@ -544,21 +567,9 @@ static void chat_do_send(void)
             if (chat_fifo_read(buf, &len, st)) {
                 chat_process_frame(buf, len, rssi_convert(st[0]), st[1], true, tok, &acked);
             } else {
-                /* 快速 RX 恢复: 发完 TX 切回 RX 后可能短暂发懵, ACK 窗口只 1800ms,
-                 * 30s 空闲看门狗来不及救. 300ms 无接收活动就完整重进 RX (enter_rx
-                 * 会重写尾部寄存器, 比纯 SIDLE/SFRX/SRX 更彻底), 抓住对端后续 ACK.
-                 * 对端 ACK 约在 +240/+400/+560ms, 300ms 复位避开第 2 个 ACK 在途时刻. */
-                uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-                if (now - s_last_rx_activity > 300) {
-                    xSemaphoreTake(s_lock, portMAX_DELAY);
-                    uint8_t marc = rd_status(S_MARCSTATE) & 0x1F;
-                    uint8_t rxb = rd_status(S_RXBYTES);
-                    enter_rx();
-                    xSemaphoreGive(s_lock);
-                    ESP_LOGW(TAG, "ACK wait: silent %lu ms, re-enter RX (marc=0x%02X rxb=%u)",
-                             (unsigned long)(now - s_last_rx_activity), marc, rxb);
-                    s_last_rx_activity = now;
-                }
+                /* 不再按“静默”定时复位: ACK 等待期静默是正常的 (对端 240ms 后才回),
+                 * 定时 enter_rx 反而打断接收/校准. 卡死恢复交给 chat_fifo_read
+                 * 的 >50ms 非 RX 判定. */
                 vTaskDelay(pdMS_TO_TICKS(5));
             }
         }
