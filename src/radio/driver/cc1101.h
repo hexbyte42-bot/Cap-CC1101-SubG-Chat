@@ -85,6 +85,8 @@ private:
     uint8_t raw_lqi_             = 0;
     bool relaxed_status_         = false;
     bool skip_sres_              = false;
+    // RX 看门狗: 防解调器静默锁死 (MARC=RX 但 RXBYTES 恒 0) 导致长时间失聪.
+    int64_t last_rx_activity_ms_ = 0;
     uint8_t reg_shadow_[0x40]    = {};
     bool reg_shadow_valid_[0x40] = {};
 

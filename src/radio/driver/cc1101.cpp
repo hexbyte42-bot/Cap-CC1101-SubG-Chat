@@ -99,6 +99,14 @@ constexpr size_t FIFO_SIZE                            = 64;
 constexpr size_t MAX_PACKET                           = 255;
 constexpr float XOSC_MHZ                              = 26.0f;
 
+// 单调时钟毫秒 (RX 看门狗用)
+int64_t monotonicMs()
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
 bool isStatusRegister(uint8_t reg)
 {
     return reg > REG_TEST0 && reg < REG_PATABLE;
@@ -566,6 +574,7 @@ void CC1101Radio::startReceive()
     setRegBits(REG_FIFOTHR, FIFO_THR_TX_1_RX_64, 3, 0);
     selectAntenna();
     command(CMD_RX);
+    last_rx_activity_ms_ = monotonicMs();  // 看门狗基准: 每次干净进 RX 重置
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
 }
 
@@ -651,6 +660,15 @@ bool CC1101Radio::receive(RxPacket& packet, int timeout_ms, const std::atomic_bo
                 ready = true;
                 break;
             }
+            // 空闲看门狗: 解调器可能静默锁死 (MARC=RX 但 RXBYTES 恒 0), 此时
+            // 溢出/坏长度/MARC!=RX 等常规恢复路径都不会触发, 会持续失聪数十秒.
+            // 5s 无任何接收活动就干净重进一次 RX (startReceive 经 IDLE, 安全).
+            const int64_t idle_now = monotonicMs();
+            if (last_rx_activity_ms_ != 0 && idle_now - last_rx_activity_ms_ > 5000) {
+                spdlog::info("CC1101 driver: no RX activity for {} ms; re-syncing RX (lockup guard)",
+                             idle_now - last_rx_activity_ms_);
+                startReceive();
+            }
             if (wait_ms >= 0 &&
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start)
                         .count() > timeout_ms) {
@@ -667,7 +685,7 @@ bool CC1101Radio::receive(RxPacket& packet, int timeout_ms, const std::atomic_bo
             continue;
         }
 
-        if (!waitForRxBytesAtLeast(static_cast<uint8_t>(len + 2), 1000, cancel)) {
+        if (!waitForRxBytesAtLeast(static_cast<uint8_t>(len + 2), 300, cancel)) {
             flushRx();
             startReceive();
             continue;
@@ -681,6 +699,7 @@ bool CC1101Radio::receive(RxPacket& packet, int timeout_ms, const std::atomic_bo
         packet.rssi_dbm = rssiFromRaw(raw_rssi_);
         packet.lqi      = raw_lqi_;
         packet.crc_ok   = (lqi_crc & CRC_OK) != 0;
+        last_rx_activity_ms_ = monotonicMs();  // 收到完整包, 重置看门狗
 
         // MCSM1 keeps the transceiver in RX after packet reception. Recover
         // defensively if the chip nevertheless entered IDLE or overflow.
