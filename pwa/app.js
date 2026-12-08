@@ -9,6 +9,21 @@ const $ = id => document.getElementById(id);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
+// ---- 视口高度自适应: 用 visualViewport 驱动 app 高度, 保证输入栏始终在可见区内 ----
+// (重载/地址栏伸缩/键盘弹起时 100dvh 可能大于可见视口, 导致底部输入框超出屏幕)
+function fitHeight() {
+  const vv = window.visualViewport;
+  const h = vv ? vv.height : window.innerHeight;
+  document.documentElement.style.setProperty('--app-h', Math.round(h) + 'px');
+}
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', fitHeight);
+  visualViewport.addEventListener('scroll', fitHeight);
+}
+window.addEventListener('resize', fitHeight);
+window.addEventListener('orientationchange', fitHeight);
+fitHeight();
+
 let device = null, txChar = null, rxChar = null;
 let connected = false, cfgLoaded = false;
 let writeChain = Promise.resolve();
