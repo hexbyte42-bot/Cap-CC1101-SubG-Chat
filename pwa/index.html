@@ -2,7 +2,7 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0f172a">
 <title>SubG-Chat · BLE</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -17,7 +17,7 @@ html{height:100%}
 body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:var(--bg);color:var(--txt);
   display:flex;flex-direction:column;height:var(--app-h,100dvh);max-width:640px;margin:0 auto;overflow:hidden}
 /* 顶栏 */
-header{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--line);
+header{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;border-bottom:1px solid var(--line);
   background:var(--panel);position:sticky;top:0;z-index:5}
 header h1{font-size:16px;margin:0;flex:1;white-space:nowrap}
 .dot{width:9px;height:9px;border-radius:50%;background:#ef4444;display:inline-block}

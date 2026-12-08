@@ -22,7 +22,11 @@ if (window.visualViewport) {
 }
 window.addEventListener('resize', fitHeight);
 window.addEventListener('orientationchange', fitHeight);
+window.addEventListener('load', fitHeight);
 fitHeight();
+// 安装版 (standalone) 重载后视口尺寸可能晚一拍才稳定, 补几次重算
+requestAnimationFrame(fitHeight);
+setTimeout(fitHeight, 300);
 
 let device = null, txChar = null, rxChar = null;
 let connected = false, cfgLoaded = false;
