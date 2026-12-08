@@ -1,6 +1,6 @@
 // SubG-Chat PWA service worker — 缓存应用壳, 支持离线安装启动.
 // BLE 连接本身不需要网络; 这里只缓存静态资源.
-const CACHE = 'subg-chat-v7';
+const CACHE = 'subg-chat-v8';
 const SHELL = ['./', './index.html', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {

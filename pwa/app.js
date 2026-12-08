@@ -9,12 +9,20 @@ const $ = id => document.getElementById(id);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
-// ---- 视口高度自适应: 用 visualViewport 驱动 app 高度, 保证输入栏始终在可见区内 ----
-// (重载/地址栏伸缩/键盘弹起时 100dvh 可能大于可见视口, 导致底部输入框超出屏幕)
+// ---- 视口适配: body 用 position:fixed;inset:0 直接贴合布局视口 (不依赖 dvh 换算,
+// 安装版重载后也精确), 仅在键盘弹起时用 visualViewport 收缩, 保证输入栏始终可见 ----
 function fitHeight() {
   const vv = window.visualViewport;
-  const h = vv ? vv.height : window.innerHeight;
-  document.documentElement.style.setProperty('--app-h', Math.round(h) + 'px');
+  if (!vv) return;
+  const b = document.body;
+  const keyboard = (window.innerHeight - vv.height) > 120;
+  if (keyboard) {
+    b.style.bottom = 'auto';
+    b.style.height = Math.round(vv.height) + 'px';
+    b.style.top = Math.round(vv.offsetTop) + 'px';
+  } else {
+    b.style.height = ''; b.style.top = ''; b.style.bottom = '';  /* 回到 inset:0 */
+  }
 }
 if (window.visualViewport) {
   visualViewport.addEventListener('resize', fitHeight);

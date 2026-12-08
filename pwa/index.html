@@ -14,8 +14,8 @@
   --mine:#3FCC75; --theirs:#e2e8f0; --name:#6B4423; --accent:#0d9488;}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html{height:100%}
-body{font-family:system-ui,-apple-system,sans-serif;margin:0;background:var(--bg);color:var(--txt);
-  display:flex;flex-direction:column;height:var(--app-h,100dvh);max-width:640px;margin:0 auto;overflow:hidden}
+body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--txt);
+  position:fixed;inset:0;display:flex;flex-direction:column;max-width:640px;margin:0 auto;overflow:hidden}
 /* 顶栏 */
 header{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) 12px 10px;border-bottom:1px solid var(--line);
   background:var(--panel);position:sticky;top:0;z-index:5}
