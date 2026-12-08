@@ -154,5 +154,47 @@ $('gear').addEventListener('click', () => overlay.classList.add('open'));
 $('closeSettings').addEventListener('click', () => overlay.classList.remove('open'));
 overlay.addEventListener('click', e => { if (e.target === overlay) overlay.classList.remove('open'); });
 
+// ---- 自定义下拉刷新 (pinned shell 下 body 不滚, 原生 PTR 失效, 故在对话区自实现) ----
+const thread = $('thread'), ptr = $('ptr'), ptrIcon = $('ptrIcon'), ptrText = $('ptrText');
+const PTR_THRESH = 70;
+let pStartY = null, pDist = 0, pRefreshing = false;
+
+function resetPull() {
+  thread.style.transition = 'transform .2s'; ptr.style.transition = 'transform .2s';
+  thread.style.transform = ''; ptr.style.transform = '';
+  ptr.classList.remove('spin'); ptrIcon.textContent = '↓'; ptrText.textContent = '下拉刷新';
+  pDist = 0;
+}
+thread.addEventListener('touchstart', e => {
+  if (pRefreshing) return;
+  thread.style.transition = ''; ptr.style.transition = '';
+  if (thread.scrollTop <= 0) { pStartY = e.touches[0].clientY; pDist = 0; }
+  else pStartY = null;
+}, { passive: true });
+thread.addEventListener('touchmove', e => {
+  if (pStartY == null || pRefreshing) return;
+  const dy = e.touches[0].clientY - pStartY;
+  if (dy <= 0 || thread.scrollTop > 0) { resetPull(); pStartY = null; return; }
+  pDist = Math.min(dy * 0.5, 110);
+  thread.style.transform = `translateY(${pDist}px)`;
+  ptr.style.transform = `translateY(${pDist - 52}px)`;
+  const ready = pDist >= PTR_THRESH;
+  ptrText.textContent = ready ? '释放刷新' : '下拉刷新';
+  ptrIcon.textContent = ready ? '↻' : '↓';
+  if (e.cancelable) e.preventDefault();
+}, { passive: false });
+thread.addEventListener('touchend', () => {
+  if (pStartY == null) return;
+  if (pDist >= PTR_THRESH) {
+    pRefreshing = true;
+    thread.style.transition = 'transform .2s'; ptr.style.transition = 'transform .2s';
+    thread.style.transform = 'translateY(52px)'; ptr.style.transform = 'translateY(0)';
+    ptr.classList.add('spin'); ptrIcon.textContent = '↻'; ptrText.textContent = '刷新中…';
+    setTimeout(() => location.reload(), 350);
+  } else resetPull();
+  pStartY = null;
+});
+thread.addEventListener('touchcancel', () => { resetPull(); pStartY = null; });
+
 // ---- Service Worker ----
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
